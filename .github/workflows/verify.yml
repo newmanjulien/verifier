@@ -1,0 +1,60 @@
+name: Send Verified Emails
+
+on:
+  # Enable only after Phase 6 live verification and launch authorization:
+  # schedule:
+  #   - cron: "35 14-23 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: send-verified-emails
+  cancel-in-progress: false
+
+jobs:
+  send-emails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Verified
+        id: run_sender
+        env:
+          GMAIL_1_ADDRESS: ${{ secrets.GMAIL_1_ADDRESS }}
+          GMAIL_1_PASSWORD: ${{ secrets.GMAIL_1_PASSWORD }}
+          GMAIL_2_ADDRESS: ${{ secrets.GMAIL_2_ADDRESS }}
+          GMAIL_2_PASSWORD: ${{ secrets.GMAIL_2_PASSWORD }}
+          GMAIL_3_ADDRESS: ${{ secrets.GMAIL_3_ADDRESS }}
+          GMAIL_3_PASSWORD: ${{ secrets.GMAIL_3_PASSWORD }}
+          GMAIL_4_ADDRESS: ${{ secrets.GMAIL_4_ADDRESS }}
+          GMAIL_4_PASSWORD: ${{ secrets.GMAIL_4_PASSWORD }}
+          GMAIL_5_ADDRESS: ${{ secrets.GMAIL_5_ADDRESS }}
+          GMAIL_5_PASSWORD: ${{ secrets.GMAIL_5_PASSWORD }}
+        run: python -u main.py
+
+      - name: Save updated contacts.csv
+        if: always() && steps.run_sender.outcome != 'skipped'
+        run: |
+          if git diff --quiet -- contacts.csv; then
+            echo "No changes to contacts.csv"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add contacts.csv
+          git commit -m "Update contacts.csv after Verified run [skip ci]"
+          git pull --rebase origin main
+          git push origin main
