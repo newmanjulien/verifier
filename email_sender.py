@@ -6,7 +6,7 @@ import smtplib
 import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import format_datetime, formataddr, make_msgid
+from email.utils import format_datetime, make_msgid
 
 from config import CONTACTS_FILE, CONNECTION_TIMEOUT, SMTP_HOST, SMTP_PORT
 from content import generate_content
@@ -14,9 +14,9 @@ from prefilter import save_rows, valid_syntax
 
 
 def build_message(account, recipient):
-    subject, body = generate_content(account.get("name", ""))
+    subject, body = generate_content()
     message = EmailMessage()
-    message["From"] = formataddr((account.get("name", ""), account["address"]))
+    message["From"] = account["address"]
     message["To"] = recipient
     message["Subject"] = subject
     message["Date"] = format_datetime(datetime.now(timezone.utc))

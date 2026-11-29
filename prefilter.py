@@ -62,38 +62,32 @@ def check_email(address, domain_results=None):
 
 
 def load_rows(path):
-    rows, seen = [], set()
     with path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.reader(handle)
-        first = next(reader, None)
-        if first is None:
-            return rows
-        headers = [value.strip().lower() for value in first]
-        has_header = "email" in headers
-        is_state = has_header and any(field.lower() in headers for field in CSV_FIELDS[1:])
-        if has_header:
-            indexes = {field: headers.index(field.lower()) for field in CSV_FIELDS
-                       if field.lower() in headers}
-        else:
-            indexes = {"Email": 0}
-
-        def add(values):
-            if not values:
-                return
-            if not has_header and len(values) != 1:
-                raise ValueError("Headerless input must contain one email per row")
-            row = {field: values[indexes[field]] if field in indexes
-                   and indexes[field] < len(values) else "" for field in CSV_FIELDS}
-            row["Email"] = row["Email"].strip().lower()
-            # Never discard an existing attempt while deduplicating a raw list.
-            if is_state or row["Email"] not in seen:
-                rows.append(row)
-                seen.add(row["Email"])
-
-        if not has_header:
-            add(first)
+        if next(reader, None) != CSV_FIELDS:
+            raise ValueError("Use a prepared state CSV with the exact seven-column header")
+        rows = []
         for values in reader:
-            add(values)
+            if len(values) != len(CSV_FIELDS):
+                raise ValueError("Each state row must contain exactly seven fields")
+            rows.append(dict(zip(CSV_FIELDS, values)))
+        return rows
+
+
+def load_raw_rows(path):
+    rows, seen = [], set()
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        for values in csv.reader(handle):
+            if not values:
+                continue
+            if len(values) != 1:
+                raise ValueError("Headerless input must contain one email per row")
+            address = values[0].strip().lower()
+            if address not in seen:
+                row = dict.fromkeys(CSV_FIELDS, "")
+                row["Email"] = address
+                rows.append(row)
+                seen.add(address)
     return rows
 
 
@@ -125,37 +119,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--drop-bad", action="store_true")
-    parser.add_argument("--spread-domains", action="store_true")
     args = parser.parse_args()
     try:
         if args.input.resolve() == args.output.resolve() or (
                 args.output.exists() and args.input.samefile(args.output)):
             raise ValueError("Use a separate output file; the input is preserved")
-        rows = load_rows(args.input)
-        pending = [row for row in rows if not row["Status"]
-                   and not any(row[field] for field in ("SentFrom", "SentAt", "MessageID"))]
-        domains = sorted({row["Email"].rsplit("@", 1)[1] for row in pending
+        if args.output.exists():
+            raise ValueError("Output already exists; choose a new file to preserve working state")
+        rows = load_raw_rows(args.input)
+        domains = sorted({row["Email"].rsplit("@", 1)[1] for row in rows
                           if valid_syntax(row["Email"])})
-        print(f"Checking {len(pending):,} pending addresses across {len(domains):,} domains...",
+        print(f"Checking {len(rows):,} addresses across {len(domains):,} domains...",
               flush=True)
         with ThreadPoolExecutor(max_workers=20) as pool:
             results = dict(zip(domains, pool.map(check_domain, domains)))
         checked_at = datetime.now(timezone.utc).isoformat()
-        for row in pending:
+        for row in rows:
             row["Status"], row["Detail"] = check_email(row["Email"], results)
             if row["Detail"] != "dns_temporary":
                 row["CheckedAt"] = checked_at
         rejected = sum(row["Status"] in BAD_STATUSES for row in rows)
-        temporary = sum(row["Detail"] == "dns_temporary" for row in pending)
-        eligible = sum(not row["Status"] and not row["Detail"]
-                       and not any(row[field] for field in ("SentFrom", "SentAt", "MessageID"))
-                       for row in rows)
-        if args.drop_bad:
-            rows = [row for row in rows if row["Status"] not in BAD_STATUSES]
-        if args.spread_domains:
-            rows = spread_domains(rows)
-        save_rows(args.output, rows)
+        temporary = sum(row["Detail"] == "dns_temporary" for row in rows)
+        eligible = sum(not row["Status"] and not row["Detail"] for row in rows)
+        save_rows(args.output, spread_domains(rows))
         print("--- Pre-filter Summary ---")
         print(f"Saved: {len(rows):,}; rejected: {rejected:,}; DNS retry: {temporary:,}")
         print(f"DNS-eligible pending: {eligible:,} (~{(eligible + 149) // 150:,} weeks at 150/week)")

@@ -20,6 +20,8 @@ At 150 successful sends per week, that's about 239 weeks
 `verified` means SMTP accepted the message and a successful inbox/spam poll found no bounce after 72 hours  
 It doesn't prove inbox placement or rule out catch-all delivery  
 Soft bounces, blocks, and unknown sends stay unresolved
+Responses need exact message references; unstructured bounces need manual review
+Unmatched apparent bounces hold verification settling for that account's poll
 
 We should run ten times per weekday, rotating Gmail accounts hourly  
 The schedule is inactive until testing is done  

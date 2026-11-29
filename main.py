@@ -9,7 +9,7 @@ from pathlib import Path
 
 import dns.exception
 
-from config import (CONTACTS_FILE, CSV_FIELDS, MAX_DELAY_SECONDS, MAX_EMAILS_PER_RUN,
+from config import (CONTACTS_FILE, MAX_DELAY_SECONDS, MAX_EMAILS_PER_RUN,
                     MIN_DELAY_SECONDS, load_accounts, select_account)
 from email_sender import send_contact
 from imap_checker import check_accounts, poll_account
@@ -38,12 +38,9 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--poll-only", action="store_true", help="Poll without sending")
     modes.add_argument("--check-accounts", action="store_true", help="Check all IMAP/SMTP logins only")
-    parser.add_argument("--account", type=int, metavar="N", help="GMAIL_N sender, or poll-only target")
     parser.add_argument("--contacts", type=Path, default=CONTACTS_FILE,
                         help="Working state CSV (also supports isolated test state)")
     args = parser.parse_args(argv)
-    if args.check_accounts and args.account is not None:
-        parser.error("--check-accounts always checks every configured account")
 
     rows, alerts, failed, health = [], [], set(), {}
     sender = "none (poll only)" if args.poll_only else "none"
@@ -58,16 +55,11 @@ def main(argv=None):
             print(f"Accounts checked: {len(results)}; failed: "
                   f"{sum(not result['healthy'] for result in results)}")
             return int(any(not result["healthy"] for result in results))
-        selected = select_account(accounts, args.account)
+        selected = select_account(accounts)
         if not args.poll_only:
             sender = selected["address"]
-        # Only the pre-filter converts raw lists. Never overwrite headerless input.
-        with args.contacts.open(newline="", encoding="utf-8-sig") as handle:
-            if next(csv.reader(handle), None) != CSV_FIELDS:
-                raise ValueError("Use a prepared state CSV with the exact seven-column header")
         rows = load_rows(args.contacts)
-        targets = [selected] if args.poll_only and args.account is not None else accounts
-        for account in targets:
+        for account in accounts:
             result = poll_account(rows, account, args.contacts)
             polled += 1
             updates += result["updates"]

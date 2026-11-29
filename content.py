@@ -10,10 +10,8 @@ LINES = ("Just sending a quick hello. Hope your week is going well.",
 SIGNOFFS = ("Best wishes,", "All the best,", "Take care,")
 
 
-def generate_content(name=""):
+def generate_content():
     subject = random.choice(SUBJECTS)
     body = "\n\n".join((random.choice(GREETINGS), random.choice(LINES),
                          random.choice(SIGNOFFS)))
-    if name:
-        body += f"\n{name}"
     return subject, body + "\n"

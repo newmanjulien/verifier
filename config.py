@@ -29,33 +29,20 @@ def load_accounts(env=None):
         load_dotenv(BASE_DIR / ".env")
         env = os.environ
     accounts = []
-    for number in range(1, 21):
+    for number in range(1, 6):
         prefix = f"GMAIL_{number}"
         address = env.get(f"{prefix}_ADDRESS", "").strip().lower()
         password = env.get(f"{prefix}_PASSWORD", "").strip()
         if bool(address) != bool(password):
             raise ValueError(f"Set both {prefix}_ADDRESS and {prefix}_PASSWORD")
         if address:
-            accounts.append({"number": number, "address": address, "password": password,
-                             "name": env.get(f"{prefix}_NAME", "").strip()})
-    address = env.get("EMAIL_ADDRESS", "").strip().lower()
-    password = env.get("EMAIL_PASSWORD", "").strip()
-    if bool(address) != bool(password):
-        raise ValueError("Set both EMAIL_ADDRESS and EMAIL_PASSWORD")
-    if not accounts and address:
-        accounts.append({"number": 1, "address": address, "password": password,
-                         "name": env.get("EMAIL_NAME", "").strip()})
+            accounts.append({"number": number, "address": address, "password": password})
     if not accounts:
         raise ValueError("Configure at least one Gmail address/password pair")
     return accounts
 
 
-def select_account(accounts, number=None, timestamp=None):
-    if number is not None:
-        for account in accounts:
-            if account["number"] == number:
-                return account
-        raise ValueError(f"GMAIL_{number} is not configured")
+def select_account(accounts, timestamp=None):
     if not accounts:
         raise ValueError("No accounts configured")
     hour = int((time.time() if timestamp is None else timestamp) // 3600)
