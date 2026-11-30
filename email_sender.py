@@ -78,7 +78,7 @@ def send_contact(rows, row, account, used_domains, path=CONTACTS_FILE):
         raise ValueError("Only a pending row without an attempt can be sent")
     if row["Detail"] == "dns_temporary" or not valid_syntax(row["Email"]):
         raise ValueError("Resolve syntax/DNS checks before sending")
-    domain = row["Email"].rsplit("@", 1)[1]
+    domain = row["Email"].rsplit("@", 1)[1].lower()
     if domain in used_domains:
         raise ValueError("Recipient domain already attempted this run")
     message = build_message(account, row["Email"])

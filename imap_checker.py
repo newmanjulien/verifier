@@ -11,7 +11,7 @@ from email.utils import getaddresses
 
 from config import (BLOCK_WINDOW_HOURS, CONNECTION_TIMEOUT, CONTACTS_FILE,
                     IMAP_HOST, IMAP_LOOKBACK_DAYS, IMAP_PORT,
-                    MAX_CONSECUTIVE_BLOCKS, SETTLE_HOURS, SMTP_HOST, SMTP_PORT)
+                    MAX_BLOCKED_DOMAINS, SETTLE_HOURS, SMTP_HOST, SMTP_PORT)
 from email_sender import account_alert, recipient_status, sending_limit
 from prefilter import save_rows
 
@@ -35,7 +35,7 @@ def attempt_indexes(rows, address):
 
 
 def response_events(message, received, by_id, by_recipient):
-    """Return exact evidence and an unmatched-bounce flag; use received time."""
+    """Return exact evidence and IDs needing bounce review; use received time."""
     references, direct = set(), set()
     for field in ("In-Reply-To", "References"):
         for value in message.get_all(field, []):
@@ -69,7 +69,7 @@ def response_events(message, received, by_id, by_recipient):
                 and all(utc_time(row["SentAt"]) <= received for row in by_id[mid])}
 
     threaded = eligible(direct) or eligible(references)
-    events, unmatched = [], False
+    events, review_ids = [], set()
 
     def add(ids, status, detail, diagnostic):
         for mid in eligible(ids):
@@ -86,11 +86,11 @@ def response_events(message, received, by_id, by_recipient):
             if code.startswith("2.") or (not recipients and not code):
                 continue
             recipients = {str(value).split(";", 1)[-1].strip().lower() for value in recipients}
-            candidates = eligible(set().union(*(by_recipient.get(value, set())
-                                                for value in recipients)))
-            candidates &= threaded
+            recipient_ids = eligible(set().union(*(by_recipient.get(value, set())
+                                                   for value in recipients)))
+            candidates = recipient_ids & threaded
             if len(candidates) != 1 or not code.startswith(("4.", "5.")):
-                unmatched = True
+                review_ids.update(recipient_ids or threaded)
                 continue
             diagnostic = str(report.get("Diagnostic-Code", ""))
             status, detail = recipient_status(0, code + " " + diagnostic)
@@ -100,10 +100,10 @@ def response_events(message, received, by_id, by_recipient):
             add(candidates, status, detail.replace("smtp_", "dsn_"),
                 code + " " + diagnostic)
     elif daemon:
-        unmatched = True
+        review_ids.update(threaded)
     elif len(threaded) == 1:
         add(threaded, "auto_reply" if auto else "replied", "", "")
-    return events, unmatched
+    return events, review_ids
 
 
 def newest_events(events):
@@ -120,7 +120,8 @@ def newest_events(events):
 
 
 def breaker_reason(events, by_id, now):
-    recent = [event for event in newest_events(events).values()
+    blocked = [event for event in events if event["status"] == "blocked" or event["limit"]]
+    recent = [event for event in newest_events(blocked).values()
               if now - timedelta(hours=BLOCK_WINDOW_HOURS) <= event["time"] <= now]
     recent.sort(key=lambda event: (event["time"], event["id"]))
     limits = [event for event in recent if event["limit"]]
@@ -129,11 +130,10 @@ def breaker_reason(events, by_id, now):
     domains = set()
     for event in recent:
         if event["status"] == "blocked":
-            domains.update(row["Email"].rsplit("@", 1)[-1] for row in by_id[event["id"]])
-        else:
-            domains.clear()
-    if len(domains) >= MAX_CONSECUTIVE_BLOCKS:
-        return "consecutive blocked domains", recent[-1]["diagnostic"]
+            domains.update(row["Email"].rsplit("@", 1)[-1].lower()
+                           for row in by_id[event["id"]])
+    if len(domains) >= MAX_BLOCKED_DOMAINS:
+        return f"blocked domains within {BLOCK_WINDOW_HOURS} hours", recent[-1]["diagnostic"]
     return "", ""
 
 
@@ -192,10 +192,14 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
     now = now or datetime.now(timezone.utc)
     by_id, by_recipient = attempt_indexes(rows, account["address"])
     since_time = now - timedelta(days=IMAP_LOOKBACK_DAYS)
+    for attempts in by_id.values():
+        for row in attempts:
+            since_time = min(since_time, utc_time(row["CheckedAt"] or row["SentAt"]))
     since = since_time.strftime("%d-%b-%Y")
     imap, events, recovered, errors = None, [], set(), []
     complete = False
     unmatched = 0
+    review_ids = set()
     try:
         imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=CONNECTION_TIMEOUT,
                                 ssl_context=ssl.create_default_context())
@@ -206,7 +210,8 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
                 if since_time <= received <= now:
                     matched, needs_review = response_events(message, received, by_id, by_recipient)
                     events.extend(matched)
-                    unmatched += needs_review
+                    unmatched += bool(needs_review)
+                    review_ids.update(needs_review)
         uncertain = [mid for mid, attempts in by_id.items()
                      if any(row["Status"] in ("sending", "send_unknown") for row in attempts)]
         if uncertain:
@@ -254,7 +259,7 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
                                   ("sent", "sending", "send_unknown", "verified")):
                 event = latest[mid]
                 row.update(Status=event["status"], Detail=event["detail"])
-            elif complete and not unmatched and row["Status"] == "sent" and (
+            elif complete and mid not in review_ids and row["Status"] == "sent" and (
                     now - utc_time(row["SentAt"]) >= timedelta(hours=SETTLE_HOURS)):
                 row.update(Status="verified", Detail="")
             if complete:
@@ -263,10 +268,12 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
     reason, diagnostic = breaker_reason(events, by_id, now)
     if reason:
         errors.append((reason, diagnostic))
-    save_rows(path, rows)
+    if updates:
+        save_rows(path, rows)
     if unmatched:
         print(f"{account['address']}: {unmatched} unmatched apparent bounce(s); "
-              "review inbox/spam manually; verification settling withheld", flush=True)
+              f"review inbox/spam manually; settling withheld for {len(review_ids)} attempt(s)",
+              flush=True)
     alerts = [account_alert(account, reason, error) for reason, error in errors]
     return {"complete": complete, "healthy": complete and not alerts,
             "updates": updates, "alerts": alerts,

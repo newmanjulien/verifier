@@ -144,7 +144,7 @@ def main():
         save_rows(args.output, spread_domains(rows))
         print("--- Pre-filter Summary ---")
         print(f"Saved: {len(rows):,}; rejected: {rejected:,}; DNS retry: {temporary:,}")
-        print(f"DNS-eligible pending: {eligible:,} (~{(eligible + 149) // 150:,} weeks at 150/week)")
+        print(f"DNS-eligible pending: {eligible:,}")
         print(f"Output: {args.output}")
     except (OSError, ValueError, csv.Error, dns.exception.DNSException) as error:
         parser.exit(1, f"Pre-filter failed: {error}\n")
