@@ -1,9 +1,8 @@
 name: Send Verified Emails
 
 on:
-  # Enable only after Phase 6 live verification and launch authorization:
-  # schedule:
-  #   - cron: "35 14-23 * * 1-5"
+  schedule:
+    - cron: "35 14-23 * * 1-5"
   workflow_dispatch:
 
 permissions:
