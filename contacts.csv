@@ -1,7 +1,7 @@
 Email,Status,SentFrom,SentAt,MessageID,CheckedAt,Detail
-sarin.regmi@niural.com,,,,,2026-11-29T18:12:56.418730+00:00,
-gord@axiom.co,,,,,2026-11-29T18:12:56.418730+00:00,
-johan@collegevine.com,,,,,2026-11-29T18:12:56.418730+00:00,
+sarin.regmi@niural.com,bounced_hard,hndl.ai.inc@gmail.com,2026-11-30T20:17:50.513711+00:00,<179606987051.48274.13354752589806645102@gmail.com>,2026-11-30T20:22:49.356865+00:00,dsn_5.1.3
+gord@axiom.co,sent,hndl.ai.inc@gmail.com,2026-11-30T20:19:21.729951+00:00,<179606996172.48274.16695215416957725225@gmail.com>,2026-11-30T20:22:49.356865+00:00,
+johan@collegevine.com,sent,hndl.ai.inc@gmail.com,2026-11-30T20:21:17.237640+00:00,<179607007723.48274.3987337578240784820@gmail.com>,2026-11-30T20:22:49.356865+00:00,
 alexander@xscapephotonics.com,,,,,2026-11-29T18:12:56.418730+00:00,
 alex@augustrobotics.com,,,,,2026-11-29T18:12:56.418730+00:00,
 jarryd@sandstone.com,,,,,2026-11-29T18:12:56.418730+00:00,
