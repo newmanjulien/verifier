@@ -27,14 +27,17 @@ Completely uncorrelated bounces need manual review
 Three distinct blocked domains within 24 hours stop that account; replies do not reset the count
 Polling normally scans 14 days, extending back across missed checks before settling
 
-We should run ten times per weekday, rotating Gmail accounts each sending run\
+Run hourly from 9 p.m. through 6 a.m. Eastern, inclusive, Monday–Friday nights (ten runs per night), rotating Gmail accounts each sending run\
 `contacts.sender` remembers the last selected account, including failed runs\
-The schedule is inactive until testing is done  
+The workflow schedule uses `America/New_York` to follow daylight saving time\
 Enable failed-workflow email notifications in GitHub Settings → Notifications → Actions
 
 ```yaml
 on:
   schedule:
-    - cron: '35 14-23 * * 1-5'
+    - cron: '0 21-23 * * 1-5'
+      timezone: 'America/New_York'
+    - cron: '0 0-6 * * 2-6'
+      timezone: 'America/New_York'
   workflow_dispatch:
 ```
