@@ -2,10 +2,8 @@ name: Send Verified Emails
 
 on:
   schedule:
-    # Monday–Friday nights: ~9 p.m. through ~6 a.m. Eastern (EST = UTC-5).
-    # Times are UTC; off the top of the hour to reduce dropped runs.
-    # During EDT (Mar–Nov) this runs 10 p.m.–7 a.m. Eastern.
-    - cron: "17 2-11 * * 2-6"
+    # Every hour, every day, at :17 (off the top of the hour to reduce dropped runs).
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
