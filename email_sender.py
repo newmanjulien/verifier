@@ -33,8 +33,10 @@ def recipient_status(code, response):
         status = "blocked"
     elif enhanced.startswith("4.") or enhanced == "5.2.2" or 400 <= code < 500:
         status = "bounced_soft"
-    elif enhanced.startswith("5.1.") or any(word in text.lower() for word in
-                                            ("user unknown", "address not found", "no such user")):
+    elif enhanced.startswith("5.1.") or enhanced == "5.4.1" or any(
+            word in text.lower() for word in (
+                "user unknown", "address not found", "no such user",
+                "recipient address rejected: access denied")):
         status = "bounced_hard"
     else:
         # A generic 550 alone does not establish that the address is nonexistent.
