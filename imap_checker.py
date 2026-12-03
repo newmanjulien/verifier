@@ -256,12 +256,14 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
                 row.update(Status="sent" if mid in recovered else "send_unknown",
                            Detail="" if mid in recovered else "smtp_unknown")
             if mid in latest and (complete or row["Status"] in
-                                  ("sent", "sending", "send_unknown", "verified")):
+                                  ("sent", "sending", "send_unknown", "verified", "bounce_review")):
                 event = latest[mid]
                 row.update(Status=event["status"], Detail=event["detail"])
             elif complete and mid not in review_ids and row["Status"] == "sent" and (
                     now - utc_time(row["SentAt"]) >= timedelta(hours=SETTLE_HOURS)):
                 row.update(Status="verified", Detail="")
+            elif complete and mid in review_ids and row["Status"] == "sent":
+                row.update(Status="bounce_review", Detail="unmatched_dsn")
             if complete:
                 row["CheckedAt"] = now.isoformat()
             updates += row != before
