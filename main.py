@@ -25,6 +25,7 @@ def run_summary(rows, sender, polled, failed, updates, dropped, sent, attempts, 
     print(f"Emails sent: {sent}; SMTP attempts: {attempts}")
     print(f"Verified: {sum(row['Status'] == 'verified' for row in rows)}")
     print(f"Soft bounces: {sum(row['Status'] == 'bounced_soft' for row in rows)}")
+    print(f"Bounce reviews: {sum(row['Status'] == 'bounce_review' for row in rows)}")
     print(f"Unknown sends needing review: "
           f"{sum(row['Status'] in ('sending', 'send_unknown') for row in rows)}")
     print(f"Remaining pending: {sum(not row['Status'] for row in rows)}")
