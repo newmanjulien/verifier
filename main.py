@@ -1,4 +1,4 @@
-"""Verified's small CLI: poll every account, then send through one healthy burner."""
+"""Verified's small CLI: poll the selected account (or all accounts with --poll-only), then send through one healthy burner."""
 
 import argparse
 import csv
@@ -61,7 +61,8 @@ def main(argv=None):
         if not args.poll_only:
             selected = select_account(accounts, args.contacts.with_suffix(".sender"))
             sender = selected["address"]
-        for account in accounts:
+        accounts_to_poll = accounts if args.poll_only else [selected]
+        for account in accounts_to_poll:
             result = poll_account(rows, account, args.contacts)
             polled += 1
             updates += result["updates"]
