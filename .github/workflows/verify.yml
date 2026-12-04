@@ -31,16 +31,7 @@ jobs:
       - name: Run Verified
         id: run_sender
         env:
-          GMAIL_1_ADDRESS: ${{ secrets.GMAIL_1_ADDRESS }}
-          GMAIL_1_PASSWORD: ${{ secrets.GMAIL_1_PASSWORD }}
-          GMAIL_2_ADDRESS: ${{ secrets.GMAIL_2_ADDRESS }}
-          GMAIL_2_PASSWORD: ${{ secrets.GMAIL_2_PASSWORD }}
-          GMAIL_3_ADDRESS: ${{ secrets.GMAIL_3_ADDRESS }}
-          GMAIL_3_PASSWORD: ${{ secrets.GMAIL_3_PASSWORD }}
-          GMAIL_4_ADDRESS: ${{ secrets.GMAIL_4_ADDRESS }}
-          GMAIL_4_PASSWORD: ${{ secrets.GMAIL_4_PASSWORD }}
-          GMAIL_5_ADDRESS: ${{ secrets.GMAIL_5_ADDRESS }}
-          GMAIL_5_PASSWORD: ${{ secrets.GMAIL_5_PASSWORD }}
+          GMAIL_SECRETS_JSON: ${{ toJSON(secrets) }}
         run: python -u main.py
 
       - name: Save updated contacts and sender
