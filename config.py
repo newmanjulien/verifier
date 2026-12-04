@@ -1,6 +1,8 @@
 """Small, shared configuration; no credentials are needed for DNS filtering."""
 
+import json
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -21,19 +23,34 @@ MIN_DELAY_SECONDS = 45
 MAX_DELAY_SECONDS = 150
 SETTLE_HOURS = 72
 IMAP_LOOKBACK_DAYS = 14
-MAX_BLOCKED_DOMAINS = 3
+MAX_CONSECUTIVE_BLOCKED = 3
 BLOCK_WINDOW_HOURS = 24
+
+ACCOUNT_VAR = re.compile(r"^GMAIL_([1-9]\d*)_(ADDRESS|PASSWORD)$")
 
 
 def load_accounts(env=None):
     if env is None:
         load_dotenv(BASE_DIR / ".env")
         env = os.environ
+    values = {}
+    raw_json = env.get("GMAIL_SECRETS_JSON", "").strip()
+    if raw_json:
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            raise ValueError("GMAIL_SECRETS_JSON must be a JSON object")
+        for key, value in parsed.items():
+            if ACCOUNT_VAR.match(key) and isinstance(value, str):
+                values[key] = value
+    for key, value in env.items():
+        if ACCOUNT_VAR.match(key):
+            values[key] = value
+    numbers = sorted({int(ACCOUNT_VAR.match(key).group(1)) for key in values})
     accounts = []
-    for number in range(1, 6):
+    for number in numbers:
         prefix = f"GMAIL_{number}"
-        address = env.get(f"{prefix}_ADDRESS", "").strip().lower()
-        password = env.get(f"{prefix}_PASSWORD", "").strip()
+        address = values.get(f"{prefix}_ADDRESS", "").strip().lower()
+        password = values.get(f"{prefix}_PASSWORD", "").strip()
         if bool(address) != bool(password):
             raise ValueError(f"Set both {prefix}_ADDRESS and {prefix}_PASSWORD")
         if address:
