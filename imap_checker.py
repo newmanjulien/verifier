@@ -11,7 +11,7 @@ from email.utils import getaddresses
 
 from config import (BLOCK_WINDOW_HOURS, CONNECTION_TIMEOUT, CONTACTS_FILE,
                     IMAP_HOST, IMAP_LOOKBACK_DAYS, IMAP_PORT,
-                    MAX_BLOCKED_DOMAINS, SETTLE_HOURS, SMTP_HOST, SMTP_PORT)
+                    MAX_CONSECUTIVE_BLOCKED, SETTLE_HOURS, SMTP_HOST, SMTP_PORT)
 from email_sender import account_alert, recipient_status, sending_limit
 from prefilter import save_rows
 
@@ -121,19 +121,24 @@ def newest_events(events):
 
 def breaker_reason(events, by_id, now):
     blocked = [event for event in events if event["status"] == "blocked" or event["limit"]]
-    recent = [event for event in newest_events(blocked).values()
-              if now - timedelta(hours=BLOCK_WINDOW_HOURS) <= event["time"] <= now]
-    recent.sort(key=lambda event: (event["time"], event["id"]))
-    limits = [event for event in recent if event["limit"]]
-    if limits:
-        return "sending limit", limits[-1]["diagnostic"]
-    domains = set()
-    for event in recent:
-        if event["status"] == "blocked":
-            domains.update(row["Email"].rsplit("@", 1)[-1].lower()
-                           for row in by_id[event["id"]])
-    if len(domains) >= MAX_BLOCKED_DOMAINS:
-        return f"blocked domains within {BLOCK_WINDOW_HOURS} hours", recent[-1]["diagnostic"]
+    latest_blocked = newest_events(blocked)
+    recent_limits = [event for event in latest_blocked.values()
+                     if event["limit"] and now - timedelta(hours=BLOCK_WINDOW_HOURS) <= event["time"] <= now]
+    if recent_limits:
+        recent_limits.sort(key=lambda event: (event["time"], event["id"]))
+        return "sending limit", recent_limits[-1]["diagnostic"]
+    ordered = sorted(
+        (row for attempts in by_id.values() for row in attempts),
+        key=lambda row: (utc_time(row["SentAt"]), row["MessageID"]),
+    )
+    tail = ordered[-MAX_CONSECUTIVE_BLOCKED:]
+    if len(tail) == MAX_CONSECUTIVE_BLOCKED and all(row["Status"] == "blocked" for row in tail):
+        domains = {row["Email"].rsplit("@", 1)[-1].lower() for row in tail}
+        if len(domains) >= MAX_CONSECUTIVE_BLOCKED:
+            last_row = tail[-1]
+            event = latest_blocked.get(last_row["MessageID"])
+            diagnostic = event["diagnostic"] if event else last_row["Detail"]
+            return f"{MAX_CONSECUTIVE_BLOCKED} consecutive blocked sends", diagnostic
     return "", ""
 
 
