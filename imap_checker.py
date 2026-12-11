@@ -9,7 +9,7 @@ from email import policy
 from email.parser import BytesParser, Parser
 from email.utils import getaddresses
 
-from config import (BLOCK_WINDOW_HOURS, CONNECTION_TIMEOUT, CONTACTS_FILE,
+from config import (BLOCK_WINDOW_HOURS, CONNECTION_TIMEOUT,
                     IMAP_HOST, IMAP_LOOKBACK_DAYS, IMAP_PORT,
                     MAX_CONSECUTIVE_BLOCKED, SETTLE_HOURS, SMTP_HOST, SMTP_PORT)
 from email_sender import account_alert, recipient_status, sending_limit
@@ -188,14 +188,16 @@ def scan_folder(imap, folder, since):
         yield BytesParser(policy=policy.default).parsebytes(body), received.astimezone(timezone.utc)
 
 
-def poll_account(rows, account, path=CONTACTS_FILE, now=None, save_changed=None):
+def poll_account(rows, account, path=None, now=None, save_changed=None):
     """Persist this account's available updates; return health for the caller.
 
-    When `save_changed` is provided, it is called with the list of updated row
-    dicts so callers spanning multiple CSVs only write files that changed.
+    Pass either `path` (single CSV) or `save_changed` (callback receiving the
+    list of updated row dicts so multi-CSV callers only write dirty files).
     Persistence errors propagate. A failed account must not be substituted as
     sender. The caller continues other polls and exits nonzero on any alert.
     """
+    if path is None and save_changed is None:
+        raise ValueError("Provide either path or save_changed to persist poll updates")
     now = now or datetime.now(timezone.utc)
     by_id, by_recipient = attempt_indexes(rows, account["address"])
     since_time = now - timedelta(days=IMAP_LOOKBACK_DAYS)

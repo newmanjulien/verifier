@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 
-from config import CONTACTS_FILE, CONNECTION_TIMEOUT, SMTP_HOST, SMTP_PORT
+from config import CONNECTION_TIMEOUT, SMTP_HOST, SMTP_PORT
 from content import generate_content
 from prefilter import save_rows, valid_syntax
 
@@ -70,13 +70,12 @@ def account_alert(account, reason, error):
     return line
 
 
-def send_contact(rows, row, account, used_domains, path=CONTACTS_FILE, save_fn=None):
+def send_contact(rows, row, account, used_domains, path):
     """Caller must check DNS and account health; share used_domains for the run.
 
-    `rows` and `path` belong to the specific CSV file that owns `row` (or pass
-    `save_fn` to customize durable persistence). Persistence exceptions
-    propagate and must stop the run. A saved sending/send_unknown attempt must
-    never be retried here.
+    `rows` and `path` belong to the specific CSV file that owns `row`.
+    Persistence exceptions propagate and must stop the run. A saved
+    sending/send_unknown attempt must never be retried here.
     """
     if row["Status"] or any(row[field] for field in ("SentFrom", "SentAt", "MessageID")):
         raise ValueError("Only a pending row without an attempt can be sent")
@@ -85,12 +84,11 @@ def send_contact(rows, row, account, used_domains, path=CONTACTS_FILE, save_fn=N
     domain = row["Email"].rsplit("@", 1)[1].lower()
     if domain in used_domains:
         raise ValueError("Recipient domain already attempted this run")
-    persist = save_fn or (lambda: save_rows(path, rows))
     message = build_message(account, row["Email"])
     row.update(Status="sending", SentFrom=account["address"],
                SentAt=datetime.now(timezone.utc).isoformat(),
                MessageID=str(message["Message-ID"]), CheckedAt="", Detail="")
-    persist()  # No connection or submission unless intent is durable.
+    save_rows(path, rows)  # No connection or submission unless intent is durable.
     used_domains.add(domain)
     smtp = None
     error_text, stop = "", False
@@ -127,7 +125,7 @@ def send_contact(rows, row, account, used_domains, path=CONTACTS_FILE, save_fn=N
                 error_text, stop = str(error), True
         if not row["Status"]:  # Confirmed non-submission can be tried in a later slot.
             row.update(SentFrom="", SentAt="", MessageID="")
-        persist()  # Save acceptance before any connection cleanup.
+        save_rows(path, rows)  # Save acceptance before any connection cleanup.
     finally:
         if smtp is not None:
             try:
