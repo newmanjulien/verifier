@@ -8,7 +8,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
-CONTACTS_FILE = BASE_DIR / "contacts.csv"
+LISTS_DIR = BASE_DIR / "lists"
+ACTIVE_LISTS = [
+    "contacts.csv",
+]
+LIST_SELECTION_MODE = "round_robin"  # "round_robin" or "sequential"
+SENDER_FILE = BASE_DIR / "contacts.sender"
+CONTACTS_FILE = LISTS_DIR / "contacts.csv"
 CSV_FIELDS = ["Email", "Status", "SentFrom", "SentAt", "MessageID", "CheckedAt", "Detail"]
 
 SMTP_HOST = "smtp.gmail.com"
@@ -60,7 +66,7 @@ def load_accounts(env=None):
     return accounts
 
 
-def select_account(accounts, path=BASE_DIR / "contacts.sender"):
+def select_account(accounts, path=SENDER_FILE):
     """Reserve the next numbered account before a sending run starts."""
     if not accounts:
         raise ValueError("No accounts configured")

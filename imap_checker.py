@@ -188,9 +188,11 @@ def scan_folder(imap, folder, since):
         yield BytesParser(policy=policy.default).parsebytes(body), received.astimezone(timezone.utc)
 
 
-def poll_account(rows, account, path=CONTACTS_FILE, now=None):
+def poll_account(rows, account, path=CONTACTS_FILE, now=None, save_changed=None):
     """Persist this account's available updates; return health for the caller.
 
+    When `save_changed` is provided, it is called with the list of updated row
+    dicts so callers spanning multiple CSVs only write files that changed.
     Persistence errors propagate. A failed account must not be substituted as
     sender. The caller continues other polls and exits nonzero on any alert.
     """
@@ -253,7 +255,7 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
             except (OSError, imaplib.IMAP4.error):
                 pass
     latest = newest_events(events)
-    updates = 0
+    changed_rows = []
     for mid, attempts in by_id.items():
         for row in attempts:
             before = row.copy()
@@ -271,12 +273,17 @@ def poll_account(rows, account, path=CONTACTS_FILE, now=None):
                 row.update(Status="bounce_review", Detail="unmatched_dsn")
             if complete:
                 row["CheckedAt"] = now.isoformat()
-            updates += row != before
+            if row != before:
+                changed_rows.append(row)
+    updates = len(changed_rows)
     reason, diagnostic = breaker_reason(events, by_id, now)
     if reason:
         errors.append((reason, diagnostic))
-    if updates:
-        save_rows(path, rows)
+    if changed_rows:
+        if save_changed is not None:
+            save_changed(changed_rows)
+        else:
+            save_rows(path, rows)
     if unmatched:
         print(f"{account['address']}: {unmatched} unmatched apparent bounce(s); "
               f"review inbox/spam manually; settling withheld for {len(review_ids)} attempt(s)",

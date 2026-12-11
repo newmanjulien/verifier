@@ -34,16 +34,16 @@ jobs:
           GMAIL_SECRETS_JSON: ${{ toJSON(secrets) }}
         run: python -u main.py
 
-      - name: Save updated contacts and sender
+      - name: Save updated lists and sender
         if: always() && steps.run_sender.outcome != 'skipped'
         run: |
-          if git diff --quiet -- contacts.csv contacts.sender; then
-            echo "No changes to contacts or sender"
+          if [ -z "$(git status --porcelain -- lists/ contacts.sender)" ]; then
+            echo "No changes to lists or sender"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add contacts.csv contacts.sender
-          git commit -m "Update contacts and sender after Verified run [skip ci]"
+          git add -- lists/*.csv contacts.sender
+          git commit -m "Update lists and sender after Verified run [skip ci]"
           git pull --rebase origin main
           git push origin main
