@@ -4,6 +4,7 @@ import imaplib
 import re
 import smtplib
 import ssl
+import time
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser, Parser
@@ -16,6 +17,18 @@ from email_sender import account_alert, recipient_status, sending_limit
 from prefilter import save_rows
 
 MESSAGE_IDS = re.compile(r"<[^<>\s]+>")
+IMAP_POLL_ATTEMPTS = 3
+IMAP_RETRY_DELAY_SECONDS = 3
+TRANSIENT_IMAP_MARKERS = ("system error", "tryagain", "unavailable", "temporary")
+
+
+def is_transient_imap_error(error):
+    if isinstance(error, (OSError, imaplib.IMAP4.abort)):
+        return True
+    if isinstance(error, imaplib.IMAP4.error):
+        text = str(error).lower()
+        return any(marker in text for marker in TRANSIENT_IMAP_MARKERS)
+    return False
 
 
 def utc_time(value):
@@ -205,57 +218,68 @@ def poll_account(rows, account, path=None, now=None, save_changed=None):
         for row in attempts:
             since_time = min(since_time, utc_time(row["CheckedAt"] or row["SentAt"]))
     since = since_time.strftime("%d-%b-%Y")
-    imap, events, recovered, errors = None, [], set(), []
+    events, recovered, errors = [], set(), []
     complete = False
     unmatched = 0
     review_ids = set()
-    try:
-        imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=CONNECTION_TIMEOUT,
-                                ssl_context=ssl.create_default_context())
-        require_ok(imap.login(account["address"], account["password"]), "LOGIN")
-        folders = discover_folders(imap)
-        for folder in (b"INBOX", folders["spam"]):
-            for message, received in scan_folder(imap, folder, since):
-                if since_time <= received <= now:
-                    matched, needs_review = response_events(message, received, by_id, by_recipient)
-                    events.extend(matched)
-                    unmatched += bool(needs_review)
-                    review_ids.update(needs_review)
-        uncertain = [mid for mid, attempts in by_id.items()
-                     if any(row["Status"] in ("sending", "send_unknown") for row in attempts)]
-        if uncertain:
-            select_readonly(imap, folders["sent"])
-            for mid in uncertain:
-                if not MESSAGE_IDS.fullmatch(mid):
-                    raise ValueError("Cannot safely search malformed stored Message-ID")
-                quoted = '"' + mid.replace("\\", "\\\\").replace('"', '\\"') + '"'
-                data = require_ok(imap.uid("search", None, "HEADER", "Message-ID", quoted),
-                                  "Sent SEARCH")
-                if not data or data[0] is None:
-                    raise imaplib.IMAP4.error("Incomplete Sent SEARCH response")
-                # HEADER SEARCH is a substring search: confirm the exact header.
-                for uid in data[0].split():
-                    fetched = require_ok(imap.uid("fetch", uid,
-                                                 "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"),
-                                         "Sent FETCH")
-                    parts = [part for part in fetched if isinstance(part, tuple)]
-                    if len(parts) != 1:
-                        raise imaplib.IMAP4.error("Incomplete Sent FETCH response")
-                    sent = BytesParser(policy=policy.default).parsebytes(parts[0][1])
-                    headers = [value.strip() for name, value in sent.raw_items()
-                               if name.lower() == "message-id"]
-                    if headers == [mid]:
-                        recovered.add(mid)
-                        break
-        complete = True
-    except (OSError, imaplib.IMAP4.error, ValueError, TypeError, LookupError) as error:
-        errors.append(("IMAP polling incomplete", str(error)))
-    finally:
-        if imap is not None:
-            try:
-                imap.logout()
-            except (OSError, imaplib.IMAP4.error):
-                pass
+    for attempt in range(1, IMAP_POLL_ATTEMPTS + 1):
+        imap = None
+        events, recovered, review_ids, unmatched = [], set(), set(), 0
+        retry = False
+        try:
+            imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=CONNECTION_TIMEOUT,
+                                    ssl_context=ssl.create_default_context())
+            require_ok(imap.login(account["address"], account["password"]), "LOGIN")
+            folders = discover_folders(imap)
+            for folder in (b"INBOX", folders["spam"]):
+                for message, received in scan_folder(imap, folder, since):
+                    if since_time <= received <= now:
+                        matched, needs_review = response_events(message, received, by_id, by_recipient)
+                        events.extend(matched)
+                        unmatched += bool(needs_review)
+                        review_ids.update(needs_review)
+            uncertain = [mid for mid, attempts in by_id.items()
+                         if any(row["Status"] in ("sending", "send_unknown") for row in attempts)]
+            if uncertain:
+                select_readonly(imap, folders["sent"])
+                for mid in uncertain:
+                    if not MESSAGE_IDS.fullmatch(mid):
+                        raise ValueError("Cannot safely search malformed stored Message-ID")
+                    quoted = '"' + mid.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                    data = require_ok(imap.uid("search", None, "HEADER", "Message-ID", quoted),
+                                      "Sent SEARCH")
+                    if not data or data[0] is None:
+                        raise imaplib.IMAP4.error("Incomplete Sent SEARCH response")
+                    # HEADER SEARCH is a substring search: confirm the exact header.
+                    for uid in data[0].split():
+                        fetched = require_ok(imap.uid("fetch", uid,
+                                                     "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"),
+                                             "Sent FETCH")
+                        parts = [part for part in fetched if isinstance(part, tuple)]
+                        if len(parts) != 1:
+                            raise imaplib.IMAP4.error("Incomplete Sent FETCH response")
+                        sent = BytesParser(policy=policy.default).parsebytes(parts[0][1])
+                        headers = [value.strip() for name, value in sent.raw_items()
+                                   if name.lower() == "message-id"]
+                        if headers == [mid]:
+                            recovered.add(mid)
+                            break
+            complete = True
+        except (OSError, imaplib.IMAP4.error, ValueError, TypeError, LookupError) as error:
+            if attempt < IMAP_POLL_ATTEMPTS and is_transient_imap_error(error):
+                retry = True
+            else:
+                errors.append(("IMAP polling incomplete", str(error)))
+        finally:
+            if imap is not None:
+                try:
+                    imap.logout()
+                except (OSError, imaplib.IMAP4.error):
+                    pass
+        if retry:
+            time.sleep(IMAP_RETRY_DELAY_SECONDS * attempt)
+            continue
+        break
     latest = newest_events(events)
     changed_rows = []
     for mid, attempts in by_id.items():
