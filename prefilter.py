@@ -21,6 +21,7 @@ BAD_STATUSES = {"invalid_syntax", "null_mx", "no_mx"}
 
 
 def valid_syntax(address):
+    address = address.strip().lower()
     if len(address) > 254 or address.count("@") != 1:
         return False
     local, domain = address.split("@")
