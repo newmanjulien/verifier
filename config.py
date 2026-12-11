@@ -10,9 +10,7 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent
 LISTS_DIR = BASE_DIR / "lists"
 ACTIVE_LISTS = [
-    "hotels.csv",
-    "restaurants.csv",
-    "coworking.csv",
+    "leads.csv",
 ]
 LIST_SELECTION_MODE = "round_robin"  # "round_robin" or "sequential"
 SENDER_FILE = BASE_DIR / "contacts.sender"
