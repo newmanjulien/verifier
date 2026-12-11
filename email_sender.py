@@ -31,9 +31,9 @@ def recipient_status(code, response):
     enhanced = match.group(1) if match else ""
     if enhanced.startswith("5.7.") or "message blocked" in text.lower():
         status = "blocked"
-    elif enhanced.startswith("4.") or enhanced == "5.2.2" or 400 <= code < 500:
+    elif enhanced.startswith("4.") or enhanced in ("5.2.2", "5.4.14") or 400 <= code < 500:
         status = "bounced_soft"
-    elif enhanced.startswith("5.1.") or enhanced == "5.4.1" or any(
+    elif enhanced.startswith("5.1.") or enhanced in ("5.2.1", "5.4.1") or any(
             word in text.lower() for word in (
                 "user unknown", "address not found", "no such user",
                 "recipient address rejected: access denied")):
@@ -79,12 +79,13 @@ def send_contact(rows, row, account, used_domains, path):
     """
     if row["Status"] or any(row[field] for field in ("SentFrom", "SentAt", "MessageID")):
         raise ValueError("Only a pending row without an attempt can be sent")
-    if row["Detail"] == "dns_temporary" or not valid_syntax(row["Email"]):
+    recipient = row["Email"].strip()
+    if row["Detail"] == "dns_temporary" or not valid_syntax(recipient):
         raise ValueError("Resolve syntax/DNS checks before sending")
-    domain = row["Email"].rsplit("@", 1)[1].lower()
+    domain = recipient.rsplit("@", 1)[1].lower()
     if domain in used_domains:
         raise ValueError("Recipient domain already attempted this run")
-    message = build_message(account, row["Email"])
+    message = build_message(account, recipient)
     row.update(Status="sending", SentFrom=account["address"],
                SentAt=datetime.now(timezone.utc).isoformat(),
                MessageID=str(message["Message-ID"]), CheckedAt="", Detail="")
@@ -105,7 +106,7 @@ def send_contact(rows, row, account, used_domains, path):
         else:
             try:
                 refused = smtp.send_message(message, from_addr=account["address"],
-                                            to_addrs=[row["Email"]])
+                                            to_addrs=[recipient])
                 if refused:
                     raise smtplib.SMTPRecipientsRefused(refused)
                 row.update(Status="sent", Detail="")
