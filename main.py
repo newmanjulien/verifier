@@ -10,8 +10,9 @@ from pathlib import Path
 
 import dns.exception
 
-from config import (ACTIVE_LISTS, DOMAIN_COOLDOWN_HOURS, LIST_SELECTION_MODE,
-                    LISTS_DIR, MAX_DELAY_SECONDS, MAX_DNS_CHECKS_PER_RUN,
+from config import (ACTIVE_LISTS, DNS_RETRY_COOLDOWN_HOURS,
+                    DOMAIN_COOLDOWN_HOURS, LIST_SELECTION_MODE, LISTS_DIR,
+                    MAX_DELAY_SECONDS, MAX_DNS_CHECKS_PER_RUN,
                     MAX_EMAILS_PER_RUN, MIN_DELAY_SECONDS, SENDER_FILE,
                     load_accounts, select_account)
 from email_sender import send_contact
@@ -197,7 +198,9 @@ def main(argv=None):
         if not args.poll_only and not active_paths:
             print("Skipping sends: ACTIVE_LISTS is empty", flush=True)
         elif not args.poll_only and health.get(selected["address"], False):
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=DOMAIN_COOLDOWN_HOURS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(hours=DOMAIN_COOLDOWN_HOURS)
+            dns_retry_cutoff = now - timedelta(hours=DNS_RETRY_COOLDOWN_HOURS)
             used_domains = {row["Email"].rsplit("@", 1)[-1].lower() for row in all_rows
                             if row["SentAt"] and utc_time(row["SentAt"]) >= cutoff}
             attempted_emails = {row["Email"].strip().lower() for row in all_rows
@@ -217,14 +220,15 @@ def main(argv=None):
                     if domain in used_domains:
                         continue
                     check_kind = "retry" if row["Detail"] == "dns_temporary" else "new"
+                    if check_kind == "retry" and row["CheckedAt"] and utc_time(row["CheckedAt"]) >= dns_retry_cutoff:
+                        continue
                     if dns_checks[check_kind] >= MAX_DNS_CHECKS_PER_RUN:
                         continue
                     status, detail = check_email(row["Email"])
                     dns_checks[check_kind] += 1
                     before = row.copy()
-                    row.update(Status=status, Detail=detail)
-                    if detail != "dns_temporary":
-                        row["CheckedAt"] = datetime.now(timezone.utc).isoformat()
+                    row.update(Status=status, Detail=detail,
+                               CheckedAt=datetime.now(timezone.utc).isoformat())
                     if row != before:
                         dirty_paths.add(path)
                     if detail == "dns_temporary":
