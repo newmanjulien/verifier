@@ -5,7 +5,7 @@ import csv
 import random
 import re
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,6 +34,14 @@ FIRST_ONLY = re.compile(r"^[a-z]+$")
 FIRST_DOT_LAST = re.compile(r"^([a-z]+)\.[a-z]+$")
 
 
+def norm_email(row):
+    return row["Email"].strip().lower()
+
+
+def is_pending(row):
+    return not (row["Status"] or any(row[f] for f in ("SentFrom", "SentAt", "MessageID")))
+
+
 def load_list_files(contacts_override=None):
     """Return (rows_by_path, active_paths, sender_file)."""
     if contacts_override is not None:
@@ -53,7 +61,9 @@ def load_list_files(contacts_override=None):
     for name in ACTIVE_LISTS:
         candidate = Path(name)
         if not candidate.is_absolute():
-            candidate = LISTS_DIR / candidate.name if candidate.parent == Path(LISTS_DIR.name) else LISTS_DIR / candidate
+            candidate = (LISTS_DIR / candidate.name
+                         if candidate.parent == Path(LISTS_DIR.name)
+                         else LISTS_DIR / candidate)
         if candidate not in rows_by_path:
             raise ValueError(f"Active list not found in {LISTS_DIR}: {name}")
         if candidate not in seen:
@@ -62,22 +72,19 @@ def load_list_files(contacts_override=None):
     return rows_by_path, active_paths, SENDER_FILE
 
 
-def sync_cross_list_duplicates(rows_by_path, active_paths):
+def sync_cross_list_duplicates(rows_by_path, active_paths, dirty_paths, now_iso):
     """Copy known terminal results across lists so duplicates aren't re-sent."""
     known = {}
     for path, rows in rows_by_path.items():
         for row in rows:
             if row["Status"] in REUSABLE_STATUSES:
-                email = row["Email"].strip().lower()
-                known.setdefault(email, (path.name, row))
+                known.setdefault(norm_email(row), (path.name, row))
     synced = 0
-    dirty_paths = set()
-    now_iso = datetime.now(timezone.utc).isoformat()
     for path in active_paths:
         for row in rows_by_path[path]:
-            if row["Status"] or any(row[f] for f in ("SentFrom", "SentAt", "MessageID")):
+            if not is_pending(row):
                 continue
-            match = known.get(row["Email"].strip().lower())
+            match = known.get(norm_email(row))
             if not match:
                 continue
             source_name, source = match
@@ -88,55 +95,34 @@ def sync_cross_list_duplicates(rows_by_path, active_paths):
             )
             dirty_paths.add(path)
             synced += 1
-    for path in dirty_paths:
-        save_rows(path, rows_by_path[path])
     return synced
 
 
-def skip_verified_twins(rows_by_path, active_paths):
+def skip_verified_twins(rows_by_path, active_paths, dirty_paths, now_iso):
     """Skip unambiguous pending first@ / first.last@ twins of confirmed addresses in the same list."""
     skipped = 0
-    dirty_paths = set()
-    now_iso = datetime.now(timezone.utc).isoformat()
     for path in active_paths:
         groups = defaultdict(lambda: {"first": [], "dot": []})
         for row in rows_by_path[path]:
-            email = row["Email"].strip().lower()
-            if "@" not in email:
+            local, _, domain = norm_email(row).rpartition("@")
+            if not domain:
                 continue
-            local, domain = email.rsplit("@", 1)
-            dot_match = FIRST_DOT_LAST.match(local)
-            if dot_match:
-                groups[(dot_match.group(1), domain)]["dot"].append(row)
+            if m := FIRST_DOT_LAST.match(local):
+                groups[(m.group(1), domain)]["dot"].append(row)
             elif FIRST_ONLY.match(local):
                 groups[(local, domain)]["first"].append(row)
         for pair in groups.values():
-            if len(pair["first"]) != 1 or len(pair["dot"]) != 1:
-                continue
-            first_row = pair["first"][0]
-            dot_row = pair["dot"][0]
-            if first_row["Status"] in CONFIRMED_STATUSES and not (
-                dot_row["Status"] or any(dot_row[f] for f in ("SentFrom", "SentAt", "MessageID"))
-            ):
-                dot_row.update(
-                    Status="skipped_twin",
-                    CheckedAt=now_iso,
-                    Detail=f"matched:{first_row['Email'].strip().lower()}",
-                )
-                dirty_paths.add(path)
-                skipped += 1
-            elif dot_row["Status"] in CONFIRMED_STATUSES and not (
-                first_row["Status"] or any(first_row[f] for f in ("SentFrom", "SentAt", "MessageID"))
-            ):
-                first_row.update(
-                    Status="skipped_twin",
-                    CheckedAt=now_iso,
-                    Detail=f"matched:{dot_row['Email'].strip().lower()}",
-                )
-                dirty_paths.add(path)
-                skipped += 1
-    for path in dirty_paths:
-        save_rows(path, rows_by_path[path])
+            if len(pair["first"]) == len(pair["dot"]) == 1:
+                a, b = pair["first"][0], pair["dot"][0]
+                for src, dst in ((a, b), (b, a)):
+                    if src["Status"] in CONFIRMED_STATUSES and is_pending(dst):
+                        dst.update(
+                            Status="skipped_twin",
+                            CheckedAt=now_iso,
+                            Detail=f"matched:{norm_email(src)}",
+                        )
+                        dirty_paths.add(path)
+                        skipped += 1
     return skipped
 
 
@@ -148,13 +134,11 @@ def iter_active_candidates(rows_by_path, active_paths, mode, account_number):
     if mode == "round_robin" and len(ordered) > 1:
         offset = (account_number - 1) % len(ordered)
         ordered = ordered[offset:] + ordered[:offset]
-        queues = deque(
-            (path, iter(rows_by_path[path])) for path in ordered
-        )
+        queues = deque((path, iter(rows_by_path[path])) for path in ordered)
         while queues:
             path, iterator = queues.popleft()
             for row in iterator:
-                if row["Status"] or any(row[f] for f in ("SentFrom", "SentAt", "MessageID")):
+                if not is_pending(row):
                     continue
                 yield path, row
                 queues.append((path, iterator))
@@ -162,14 +146,78 @@ def iter_active_candidates(rows_by_path, active_paths, mode, account_number):
     else:
         for path in ordered:
             for row in rows_by_path[path]:
-                if row["Status"] or any(row[f] for f in ("SentFrom", "SentAt", "MessageID")):
-                    continue
-                yield path, row
+                if is_pending(row):
+                    yield path, row
+
+
+def send_batch(rows_by_path, active_paths, all_rows, selected, mode):
+    """Pre-filter and send up to MAX_EMAILS_PER_RUN emails; return (dropped, sent, attempts, alert)."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=DOMAIN_COOLDOWN_HOURS)
+    dns_retry_cutoff = now - timedelta(hours=DNS_RETRY_COOLDOWN_HOURS)
+    used_domains = {norm_email(row).rsplit("@", 1)[-1] for row in all_rows
+                    if row["SentAt"] and utc_time(row["SentAt"]) >= cutoff}
+    attempted_emails = {norm_email(row) for row in all_rows if not is_pending(row)}
+    dns_checks, dirty_paths = {"new": 0, "retry": 0}, set()
+    dropped = sent = attempts = 0
+    alert = None
+    try:
+        for path, row in iter_active_candidates(
+                rows_by_path, active_paths, mode, selected["number"]):
+            if attempts >= MAX_EMAILS_PER_RUN or all(
+                    count >= MAX_DNS_CHECKS_PER_RUN for count in dns_checks.values()):
+                break
+            email = norm_email(row)
+            if email in attempted_emails:
+                continue
+            domain = email.rsplit("@", 1)[-1]
+            if domain in used_domains:
+                continue
+            check_kind = "retry" if row["Detail"] == "dns_temporary" else "new"
+            if (check_kind == "retry" and row["CheckedAt"]
+                    and utc_time(row["CheckedAt"]) >= dns_retry_cutoff):
+                continue
+            if dns_checks[check_kind] >= MAX_DNS_CHECKS_PER_RUN:
+                continue
+            status, detail = check_email(row["Email"])
+            dns_checks[check_kind] += 1
+            before = row.copy()
+            row.update(Status=status, Detail=detail,
+                       CheckedAt=datetime.now(timezone.utc).isoformat())
+            if row != before:
+                dirty_paths.add(path)
+            if detail == "dns_temporary":
+                continue
+            if status:
+                dropped += 1
+                attempted_emails.add(email)
+                continue
+            if attempts:
+                time.sleep(random.randint(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS))
+            result = send_contact(rows_by_path[path], row, selected, used_domains, path)
+            dirty_paths.discard(path)  # The durable send write includes earlier DNS results for this file.
+            attempts += 1
+            if result["status"]:
+                attempted_emails.add(email)
+            if result["status"] == "sent":
+                sent += 1
+                print(f"[{path.name}] Sent email to {row['Email']}", flush=True)
+            else:
+                print(f"[{path.name}] SMTP result for {row['Email']}: {result['status'] or 'pending'}",
+                      flush=True)
+            if result["stop"]:
+                alert = result["alert"]
+                break
+    finally:
+        for path in dirty_paths:
+            save_rows(path, rows_by_path[path])
+    return dropped, sent, attempts, alert
 
 
 def run_summary(rows_by_path, active_paths, sender, polled, failed, updates, synced,
                 skipped_twins, dropped, sent, attempts, alerts, errors):
     rows = [row for list_rows in rows_by_path.values() for row in list_rows]
+    counts = Counter(row["Status"] for row in rows)
     active_set = set(active_paths)
     print("\n--- Run Summary ---")
     print(f"Selected sender: {sender}")
@@ -178,22 +226,20 @@ def run_summary(rows_by_path, active_paths, sender, polled, failed, updates, syn
     print(f"IMAP updates: {updates}; cross-list synced: {synced}; "
           f"skipped twins: {skipped_twins}; pre-filtered drops: {dropped}")
     print(f"Emails sent: {sent}; SMTP attempts: {attempts}")
-    print(f"Verified: {sum(row['Status'] == 'verified' for row in rows)}")
-    print(f"Skipped twins (total): {sum(row['Status'] == 'skipped_twin' for row in rows)}")
-    print(f"Soft bounces: {sum(row['Status'] == 'bounced_soft' for row in rows)}")
-    print(f"Bounce reviews: {sum(row['Status'] == 'bounce_review' for row in rows)}")
-    print(f"Unknown sends needing review: "
-          f"{sum(row['Status'] in ('sending', 'send_unknown') for row in rows)}")
-    print(f"Remaining pending: {sum(not row['Status'] for row in rows)}")
+    print(f"Verified: {counts['verified']}")
+    print(f"Skipped twins (total): {counts['skipped_twin']}")
+    print(f"Soft bounces: {counts['bounced_soft']}")
+    print(f"Bounce reviews: {counts['bounce_review']}")
+    print(f"Unknown sends needing review: {counts['sending'] + counts['send_unknown']}")
+    print(f"Remaining pending: {counts['']}")
     print(f"DNS retries: {sum(not row['Status'] and row['Detail'] == 'dns_temporary' for row in rows)}")
     if len(rows_by_path) > 1:
         print("Per-list breakdown:")
         for path, list_rows in rows_by_path.items():
+            c = Counter(r["Status"] for r in list_rows)
             state = "active" if path in active_set else "paused"
-            verified = sum(r["Status"] == "verified" for r in list_rows)
-            pending = sum(not r["Status"] for r in list_rows)
-            in_flight = sum(r["Status"] in ("sent", "sending", "send_unknown") for r in list_rows)
-            print(f"  - {path.name} ({state}): {verified} verified, {in_flight} in-flight, {pending} pending")
+            in_flight = c["sent"] + c["sending"] + c["send_unknown"]
+            print(f"  - {path.name} ({state}): {c['verified']} verified, {in_flight} in-flight, {c['']} pending")
     print(f"Account alerts: {len(alerts)}; run errors: {errors}")
     for alert in alerts:
         print(alert)
@@ -228,15 +274,13 @@ def main(argv=None):
         row_owner = {id(row): path for path, list_rows in rows_by_path.items() for row in list_rows}
 
         def save_changed(changed_rows):
-            dirty = {row_owner[id(row)] for row in changed_rows}
-            for path in dirty:
+            for path in {row_owner[id(row)] for row in changed_rows}:
                 save_rows(path, rows_by_path[path])
 
         if not args.poll_only:
             selected = select_account(accounts, sender_file)
             sender = selected["address"]
-        accounts_to_poll = accounts if args.poll_only else [selected]
-        for account in accounts_to_poll:
+        for account in (accounts if args.poll_only else [selected]):
             result = poll_account(all_rows, account, save_changed=save_changed)
             polled += 1
             updates += result["updates"]
@@ -245,73 +289,23 @@ def main(argv=None):
             if not result["healthy"]:
                 failed.add(account["address"])
 
-        if len(rows_by_path) > 1 and active_paths:
-            synced = sync_cross_list_duplicates(rows_by_path, active_paths)
         if active_paths:
-            skipped_twins = skip_verified_twins(rows_by_path, active_paths)
+            dirty_paths, now_iso = set(), datetime.now(timezone.utc).isoformat()
+            if len(rows_by_path) > 1:
+                synced = sync_cross_list_duplicates(rows_by_path, active_paths, dirty_paths, now_iso)
+            skipped_twins = skip_verified_twins(rows_by_path, active_paths, dirty_paths, now_iso)
+            for path in dirty_paths:
+                save_rows(path, rows_by_path[path])
 
         if not args.poll_only and not active_paths:
             print("Skipping sends: ACTIVE_LISTS is empty", flush=True)
         elif not args.poll_only and health.get(selected["address"], False):
-            now = datetime.now(timezone.utc)
-            cutoff = now - timedelta(hours=DOMAIN_COOLDOWN_HOURS)
-            dns_retry_cutoff = now - timedelta(hours=DNS_RETRY_COOLDOWN_HOURS)
-            used_domains = {row["Email"].rsplit("@", 1)[-1].lower() for row in all_rows
-                            if row["SentAt"] and utc_time(row["SentAt"]) >= cutoff}
-            attempted_emails = {row["Email"].strip().lower() for row in all_rows
-                                if row["Status"] or any(row[f] for f in ("SentFrom", "SentAt", "MessageID"))}
-            dns_checks, dirty_paths = {"new": 0, "retry": 0}, set()
             mode = "sequential" if args.contacts is not None else LIST_SELECTION_MODE
-            try:
-                for path, row in iter_active_candidates(
-                        rows_by_path, active_paths, mode, selected["number"]):
-                    if attempts >= MAX_EMAILS_PER_RUN or all(
-                            count >= MAX_DNS_CHECKS_PER_RUN for count in dns_checks.values()):
-                        break
-                    email = row["Email"].strip().lower()
-                    if email in attempted_emails:
-                        continue
-                    domain = email.rsplit("@", 1)[-1]
-                    if domain in used_domains:
-                        continue
-                    check_kind = "retry" if row["Detail"] == "dns_temporary" else "new"
-                    if check_kind == "retry" and row["CheckedAt"] and utc_time(row["CheckedAt"]) >= dns_retry_cutoff:
-                        continue
-                    if dns_checks[check_kind] >= MAX_DNS_CHECKS_PER_RUN:
-                        continue
-                    status, detail = check_email(row["Email"])
-                    dns_checks[check_kind] += 1
-                    before = row.copy()
-                    row.update(Status=status, Detail=detail,
-                               CheckedAt=datetime.now(timezone.utc).isoformat())
-                    if row != before:
-                        dirty_paths.add(path)
-                    if detail == "dns_temporary":
-                        continue
-                    if status:
-                        dropped += 1
-                        attempted_emails.add(email)
-                        continue
-                    if attempts:
-                        time.sleep(random.randint(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS))
-                    result = send_contact(rows_by_path[path], row, selected, used_domains, path)
-                    dirty_paths.discard(path)  # The durable send write includes earlier DNS results for this file.
-                    attempts += 1
-                    if result["status"]:
-                        attempted_emails.add(email)
-                    if result["status"] == "sent":
-                        sent += 1
-                        print(f"[{path.name}] Sent email to {row['Email']}", flush=True)
-                    else:
-                        print(f"[{path.name}] SMTP result for {row['Email']}: {result['status'] or 'pending'}",
-                              flush=True)
-                    if result["stop"]:
-                        failed.add(selected["address"])
-                        alerts.append(result["alert"])
-                        break
-            finally:
-                for path in dirty_paths:
-                    save_rows(path, rows_by_path[path])
+            dropped, sent, attempts, alert = send_batch(
+                rows_by_path, active_paths, all_rows, selected, mode)
+            if alert:
+                failed.add(selected["address"])
+                alerts.append(alert)
         elif not args.poll_only:
             print(f"Skipping sends: {sender} is unhealthy", flush=True)
     except (OSError, ValueError, csv.Error, dns.exception.DNSException) as error:
